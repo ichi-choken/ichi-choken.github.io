@@ -6171,7 +6171,7 @@ function updateUploadLabelByPref() {
 // APP_BUILD はこのファイルを更新するたびに書き換える。
 // サーバー上の最新版をキャッシュ無しで取得し、この値を比べることで
 // 「今見ているのが最新版か、キャッシュの古い版か」を判別する。
-const APP_BUILD = '2026-11-18 22:10';
+const APP_BUILD = '2026-11-27 10:40';
 
 // '2026-09-03 22:30' → '2026年9月3日\n22:30更新'
 function formatBuildLabel(build) {
@@ -12352,6 +12352,24 @@ const recatShownDoneIds = new Set(); // ✅表示中のID（タブを切り替�
 // opts.onlyIndices: 指定 index の商品だけを分類・更新する（手入力の自動カテゴライズ用）
 // opts.largeHint:   大カテゴリ名。指定時はその配下の中カテゴリを優先させる
 // opts.skipStoreBrand: true なら store_brand を更新しない
+// 小カテゴリ名 small を持つ支出の中カテゴリを探す。ただ1つに決まればその中カテゴリ名、決まらなければ null
+// 複数見つかったとき、largeName が大カテゴリ名なら、その大カテゴリに属するものだけに絞り込む
+function findMiddleBySmall(small, largeName, incNames) {
+  if (!small || !categoryDef) return null;
+  let cands = categoryDef.filter(m =>
+    Array.isArray(m.small) && m.small.includes(small) && !(incNames && incNames.has(m.middle))
+  );
+  if (cands.length > 1 && largeName && largeDef && largeDef.length > 0) {
+    const ld = largeDef.find(l => l.large === largeName);
+    if (ld) {
+      const inLarge = new Set(ld.middles || []);
+      const narrowed = cands.filter(m => inLarge.has(m.id) || inLarge.has(m.middle));
+      if (narrowed.length > 0) cands = narrowed;
+    }
+  }
+  return cands.length === 1 ? cands[0].middle : null;
+}
+
 async function recategorizeReceipt(id, btn, opts = {}) {
   // エラー状態のタップ → エラー内容をクリップボードにコピー
   if (btn.classList.contains('error')) {
@@ -12575,10 +12593,17 @@ JSONのみ返してください（説明文・マークダウン・コードブ�
       let mid = middle_category;
       let sm = small_category;
 
-      // 中カテゴリが定義に存在しない・収入カテゴリの場合→「その他」
+      // 中カテゴリが定義に存在しない・収入カテゴリの場合
+      // →小カテゴリ名から中カテゴリを探し、ただ1つに決まればそれを使う。決まらなければ「その他」
       if (!midNames.includes(mid) || _incNames.has(mid)) {
-        mid = 'その他';
-        sm = 'その他';
+        const bySmall = findMiddleBySmall(sm, mid, _incNames);
+        if (bySmall) {
+          console.info(`[家計簿] 再カテゴライズ：中カテゴリ「${middle_category}」が定義に無いため、小カテゴリ「${sm}」から「${bySmall}」を採用`);
+          mid = bySmall;
+        } else {
+          mid = 'その他';
+          sm = 'その他';
+        }
       } else {
         // 小カテゴリが定義に存在しない場合→その中カテゴリの最後の小カテゴリ
         if (!smallMap[mid]?.has(sm)) {
