@@ -432,6 +432,16 @@
     -webkit-user-select: none;
     user-select: none;
   }
+  /* スキャン中・保存待ちのあいだは新しい画像を受け付けない */
+  .scan-lock-msg { display:none; font-size:13px; font-weight:700; color:var(--text-dim); line-height:1.6; }
+  .upload-zone.scan-locked { opacity:.5; cursor:not-allowed; pointer-events:none; }
+  .upload-zone.scan-locked .upload-icon,
+  .upload-zone.scan-locked .upload-label,
+  .upload-zone.scan-locked .upload-sublabel { display:none; }
+  .upload-zone.scan-locked .scan-lock-msg { display:block; }
+  #multi-preview.scan-locked .add-photo-btn,
+  #multi-preview.scan-locked .preview-thumb-del { display:none; }
+  .mode-btn:disabled { opacity:.5; cursor:not-allowed; }
   /* 長押しが成立した状態のフィードバック */
   .upload-zone.lp-ready, .add-photo-btn.lp-ready {
     border-style: solid;
@@ -2040,6 +2050,7 @@
           <div class="upload-icon">📄</div>
           <div class="upload-label">タップして撮影</div>
           <div class="upload-sublabel">長押しでファイルから選択／JPG・PNG対応</div>
+          <div class="scan-lock-msg" id="scan-lock-msg"></div>
         </div>
         <!-- 長押し時に使う「ファイルから選択」用（capture なし＝カメラを起動しない） -->
         <input type="file" accept="image/*" id="file-input-gallery" style="display:none;" onchange="onFileSelected(event)">
@@ -6171,7 +6182,7 @@ function updateUploadLabelByPref() {
 // APP_BUILD はこのファイルを更新するたびに書き換える。
 // サーバー上の最新版をキャッシュ無しで取得し、この値を比べることで
 // 「今見ているのが最新版か、キャッシュの古い版か」を判別する。
-const APP_BUILD = '2026-11-27 10:40';
+const APP_BUILD = '2026-12-09 11:05';
 
 // '2026-09-03 22:30' → '2026年9月3日\n22:30更新'
 function formatBuildLabel(build) {
@@ -6808,6 +6819,7 @@ let parsedData = null;
 let currentMode = 'single';
 
 function setMode(mode) {
+  if (_scanLocked) { debugNotice('setMode', '解析中・保存待ちのレシートがあります。保存するか「やり直す」を押してから切り替えてください'); return; }
   currentMode = mode;
   document.getElementById('mode-single').classList.toggle('active', mode === 'single');
   document.getElementById('mode-multi').classList.toggle('active', mode === 'multi');
@@ -6827,7 +6839,35 @@ function setMode(mode) {
   hideStatus();
 }
 
+// ===== スキャン中・保存待ちのロック =====
+// 解析を始めてから、保存する／「やり直す」まで（解析エラー時は解除）、
+// 新しい画像の撮影・選択とモード切り替えを受け付けない。
+let _scanLocked = false;
+function setScanLock(on, phase) {
+  _scanLocked = !!on;
+  const zone = document.getElementById('upload-zone');
+  const multi = document.getElementById('multi-preview');
+  zone.classList.toggle('scan-locked', _scanLocked);
+  multi.classList.toggle('scan-locked', _scanLocked);
+  document.querySelectorAll('#file-input, #file-input-gallery, #multi-preview input[type="file"]')
+    .forEach(inp => { inp.disabled = _scanLocked; });
+  ['mode-single', 'mode-multi'].forEach(id => { document.getElementById(id).disabled = _scanLocked; });
+  const msg = document.getElementById('scan-lock-msg');
+  if (msg) {
+    msg.innerHTML = !_scanLocked ? ''
+      : phase === 'analyzing' ? '⏳ 解析中です<br><span style="font-weight:400;font-size:11px;">終わるまで次の画像は選べません</span>'
+      : '💾 保存待ちのレシートがあります<br><span style="font-weight:400;font-size:11px;">保存するか「やり直す」を押すと次を撮影できます</span>';
+  }
+}
+function _rejectIfScanLocked(e, where) {
+  if (!_scanLocked) return false;
+  if (e && e.target) e.target.value = '';
+  debugNotice(where, '解析中・保存待ちのレシートがあります。保存するか「やり直す」を押してから次の画像を選んでください');
+  return true;
+}
+
 function onFileSelected(e) {
+  if (_rejectIfScanLocked(e, 'onFileSelected')) return;
   const file = e.target.files[0];
   if (!file) return;
   selectedFile = file;
@@ -6844,6 +6884,7 @@ function onFileSelected(e) {
 }
 
 function onMultiFileSelected(e) {
+  if (_rejectIfScanLocked(e, 'onMultiFileSelected')) return;
   const file = e.target.files[0];
   if (!file) return;
   selectedFiles.push(file);
@@ -6855,6 +6896,7 @@ function onMultiFileSelected(e) {
 }
 
 function removeMultiFile(idx) {
+  if (_scanLocked) return;
   selectedFiles.splice(idx, 1);
   renderMultiPreview();
   document.getElementById('analyze-btn').disabled = selectedFiles.length === 0;
@@ -6959,6 +7001,7 @@ function renderMultiPreview() {
     const galInput = btn.querySelector('.gallery-input');
     camInput.addEventListener('click', showUserToast);
     setupLongPressPicker(btn, camInput, galInput);
+    camInput.disabled = galInput.disabled = _scanLocked;
   }
 }
 
@@ -6969,6 +7012,10 @@ async function analyzeReceipt() {
   if (!apiKey) { promptSetup(); return; }
   if (currentMode === 'single' && !selectedFile) { debugNotice('analyzeReceipt', 'レシート画像を選択してください', { currentMode }); return; }
   if (currentMode === 'multi' && selectedFiles.length === 0) { debugNotice('analyzeReceipt', 'レシート画像を選択してください（複数モード）', { currentMode }); return; }
+  if (_scanLocked) { debugNotice('analyzeReceipt', '解析中・保存待ちのレシートがあります。保存するか「やり直す」を押してください'); return; }
+
+  // 解析〜保存（または「やり直す」）まで新しい画像を受け付けない
+  setScanLock(true, 'analyzing');
 
   // 初回のみ通知許可を求める
   await requestNotificationPermission();
@@ -7126,6 +7173,7 @@ ${prompt}`
     }
 
     renderResult(parsedData);
+    setScanLock(true, 'waiting-save');
     showStatus('success', '解析完了！' + (_taxFix ? _taxFix + '。' : '') + '内容を確認して保存してください。');
     // 解析完了音（Web Audio API）
     try {
@@ -7147,6 +7195,7 @@ ${prompt}`
 
   } catch (err) {
     document.getElementById('analyze-btn').disabled = false;
+    setScanLock(false); // 解析に失敗したら、撮り直し・別の画像を選べるようにする
     if (isApiAbortError(err)) {
       // リロード・アプリへの復帰などで中断したときはエラー音を鳴らさない
       showStatus('error', '解析を中断しました（ページの再読み込み・アプリの切り替えなど）。もう一度お試しください。');
@@ -7655,6 +7704,7 @@ function resetUpload() {
   previewImg.style.display = 'none';
   document.getElementById('analyze-btn').disabled = true;
   document.getElementById('result-preview').style.display = 'none';
+  setScanLock(false);
   renderMultiPreview();
   hideStatus();
 }
