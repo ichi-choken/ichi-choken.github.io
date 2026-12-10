@@ -803,6 +803,25 @@
   }
   body.theme-light .detail-item-row.search-hit-row { background: #eef6f1; }
   .detail-item-row.search-dim-row { opacity: .4; }
+  /* 集計のカテゴリ別一覧から開いたレシート詳細：該当カテゴリの商品に色を付ける */
+  .detail-item-row.cat-hit-row {
+    background: rgba(255,179,71,0.13);
+    box-shadow: inset 3px 0 0 #ffb347;
+    border-radius: 6px;
+    padding-left: 10px;
+  }
+  body.theme-light .detail-item-row.cat-hit-row { background: #fff3e0; box-shadow: inset 3px 0 0 #f08c00; }
+  .detail-item-row.cat-dim-row { opacity: .5; }
+  .cat-hit-legend {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 11px; color: var(--text-dim);
+    margin: 0 0 8px;
+  }
+  .cat-hit-swatch {
+    width: 12px; height: 12px; border-radius: 3px; flex: none;
+    background: rgba(255,179,71,0.35); box-shadow: inset 3px 0 0 #ffb347;
+  }
+  body.theme-light .cat-hit-swatch { background: #ffe0b2; box-shadow: inset 3px 0 0 #f08c00; }
   /* 支出レシートに入った収入の商品（ポイント利用など） */
   .detail-total-breakdown {
     display: block;
@@ -6182,7 +6201,7 @@ function updateUploadLabelByPref() {
 // APP_BUILD はこのファイルを更新するたびに書き換える。
 // サーバー上の最新版をキャッシュ無しで取得し、この値を比べることで
 // 「今見ているのが最新版か、キャッシュの古い版か」を判別する。
-const APP_BUILD = '2026-12-09 11:05';
+const APP_BUILD = '2026-12-10 12:04';
 
 // '2026-09-03 22:30' → '2026年9月3日\n22:30更新'
 function formatBuildLabel(build) {
@@ -8538,6 +8557,13 @@ let currentRecordId = null;
 let currentRecord = null;
 let currentItemIndex = null;
 let currentDetailContext = 'history'; // 'history' or 'stats'
+// 集計のカテゴリ別レシート一覧から開いたとき、詳細で色を付ける「該当商品」の条件
+// { label: 'カテゴリ名', match: (record, item) => bool }。店別一覧などから開いたときは null
+let _statsDetailCatMatch = null;
+function _openStatsDetailWithMatch(r, label, match) {
+  _statsDetailCatMatch = match ? { label, match } : null;
+  return showDetailFromStats(r);
+}
 
 async function _showDetailBase(r) {
   currentDetailContext = 'history';
@@ -8601,6 +8627,10 @@ function _renderDetail() {
   const searcher = searchQuery ? buildReceiptSearcher(searchQuery) : null;
   const sm = searcher ? searcher(r) : null;
   const hitItems = new Set(sm ? sm.items : []);
+  // 集計のカテゴリ別一覧から開いたときは、そのカテゴリの商品に色を付ける
+  const catMatch = ctx === 'stats' ? _statsDetailCatMatch : null;
+  const catHitOf = it => { try { return !!(catMatch && catMatch.match(r, it)); } catch (e) { return false; } };
+  const catHitCount = catMatch ? (r.items || []).filter(catHitOf).length : 0;
 
   if (sm && sm.storeHit) storeEl.innerHTML = _searchStoreHtml(r, searchQuery, true);
   else storeEl.textContent = storeDisplayName(r);
@@ -8647,13 +8677,19 @@ function _renderDetail() {
   _syncSplitBar(ctx);
 
   container.innerHTML = '';
+  if (catHitCount > 0) {
+    container.insertAdjacentHTML('beforeend',
+      `<div class="cat-hit-legend"><span class="cat-hit-swatch"></span>「${escHtml(catMatch.label)}」の商品（${catHitCount}点）に色を付けています</div>`);
+  }
   (r.items || []).forEach((item, idx) => {
     const div = document.createElement('div');
     const isHit = hitItems.has(item);
+    const isCatHit = catHitCount > 0 && catHitOf(item);
     // 一致した商品の行はハイライト、一致する商品があるレシートでは他の行を暗く
     const isIncomeItem = incomeOf(item);
     div.className = 'detail-item-row' + (isIncomeItem ? ' income-item' : '') +
-      (isHit ? ' search-hit-row' : (hitItems.size > 0 ? ' search-dim-row' : ''));
+      (isHit ? ' search-hit-row' : (hitItems.size > 0 ? ' search-dim-row' : '')) +
+      (isCatHit ? ' cat-hit-row' : (catHitCount > 0 ? ' cat-dim-row' : ''));
     const price = item.price || 0;
     const splitHtml = splitOn
       ? `<div class="detail-item-split">÷${splitCount} = ¥${Math.ceil(price / splitCount).toLocaleString()}</div>`
@@ -10677,10 +10713,11 @@ function _makeIncomeBarHitHandler(labels) {
 async function renderIncomeCatReceipts(catName) {
   const all = await dbGetAll('receipts');
   const records = filterByPeriod(all, currentPeriod).filter(r => r.entry_type === 'income');
+  const isMatch = (r, item) => (item.middle_category || 'その他収入') === catName;
 
   const matched = records
     .map(r => {
-      const matchItems = (r.items || []).filter(item => (item.middle_category || 'その他収入') === catName);
+      const matchItems = (r.items || []).filter(item => isMatch(r, item));
       if (matchItems.length === 0) return null;
       const ratio = r.split_enabled ? 1 / (r.split_count || 2) : 1;
       const matchTotal = matchItems.reduce((s, i) => s + _statItemAmount(r, i) * ratio, 0);
@@ -10721,7 +10758,7 @@ async function renderIncomeCatReceipts(catName) {
         </div>
         <span class="history-chevron">›</span>
       `;
-      li.addEventListener('click', () => showDetailFromStats(r));
+      li.addEventListener('click', () => _openStatsDetailWithMatch(r, catName, isMatch));
       listEl.appendChild(li);
     });
   }
@@ -10884,7 +10921,7 @@ async function renderStoreReceipts(storeName, records) {
         e.stopPropagation();
         recategorizeReceipt(r.id, recatBtn);
       });
-      li.addEventListener('click', () => showDetailFromStats(r));
+      li.addEventListener('click', () => _openStatsDetailWithMatch(r, '', null));
       listEl.appendChild(li);
     });
   }
@@ -11069,15 +11106,17 @@ function _makeSmallBarHitHandler(middle, labels) {
 }
 
 async function renderLargeDrillReceipts(large, midIdToLarge, records) {
+  const statType = currentStatType;
+  const isMatch = (r, item) => {
+    const isIncomeItem = r.entry_type === 'income';
+    const midId = isIncomeItem ? null : resolveMidId(item);
+    const itemLarge = isIncomeItem ? '収入' : ((midId && midIdToLarge[midId]) || '未分類');
+    if (statType !== 'income' && isIncomeItem) return false;
+    return itemLarge === large;
+  };
   const matched = records
     .map(r => {
-      const matchItems = (r.items || []).filter(item => {
-        const isIncomeItem = r.entry_type === 'income';
-        const midId = isIncomeItem ? null : resolveMidId(item);
-        const itemLarge = isIncomeItem ? '収入' : ((midId && midIdToLarge[midId]) || '未分類');
-        if (currentStatType !== 'income' && isIncomeItem) return false;
-        return itemLarge === large;
-      });
+      const matchItems = (r.items || []).filter(item => isMatch(r, item));
       if (matchItems.length === 0) return null;
       const ratio = r.split_enabled ? 1 / (r.split_count || 2) : 1;
       const matchTotal = matchItems.reduce((s, i) => s + _statItemAmount(r, i) * ratio, 0);
@@ -11126,7 +11165,7 @@ async function renderLargeDrillReceipts(large, midIdToLarge, records) {
         e.stopPropagation();
         recategorizeReceipt(r.id, recatBtn);
       });
-      li.addEventListener('click', () => showDetailFromStats(r));
+      li.addEventListener('click', () => _openStatsDetailWithMatch(r, large, isMatch));
       listEl.appendChild(li);
     });
   }
@@ -11135,9 +11174,10 @@ async function renderLargeDrillReceipts(large, midIdToLarge, records) {
 }
 
 async function renderMiddleDrillReceipts(middle, records) {
+  const isMatch = (r, item) => resolveMiddleName(item) === middle;
   const matched = records
     .map(r => {
-      const matchItems = (r.items || []).filter(item => resolveMiddleName(item) === middle);
+      const matchItems = (r.items || []).filter(item => isMatch(r, item));
       if (matchItems.length === 0) return null;
       const ratio = r.split_enabled ? 1 / (r.split_count || 2) : 1;
       const matchTotal = matchItems.reduce((s, i) => s + _statItemAmount(r, i) * ratio, 0);
@@ -11187,7 +11227,7 @@ async function renderMiddleDrillReceipts(middle, records) {
         e.stopPropagation();
         recategorizeReceipt(r.id, recatBtn);
       });
-      li.addEventListener('click', () => showDetailFromStats(r));
+      li.addEventListener('click', () => _openStatsDetailWithMatch(r, middle, isMatch));
       listEl.appendChild(li);
     });
   }
@@ -11200,12 +11240,12 @@ async function renderSmallDrillReceipts(middle, small) {
   const records = filterByPeriod(all, currentPeriod);
 
   // 対象の小カテゴリを含むレシートを抽出し、該当商品の金額合計も計算
+  const isMatch = (r, item) =>
+    resolveMiddleName(item) === middle &&
+    (item.small_category || 'その他') === small;
   const matched = records
     .map(r => {
-      const matchItems = (r.items || []).filter(item =>
-        resolveMiddleName(item) === middle &&
-        (item.small_category || 'その他') === small
-      );
+      const matchItems = (r.items || []).filter(item => isMatch(r, item));
       if (matchItems.length === 0) return null;
       const ratio = r.split_enabled ? 1 / (r.split_count || 2) : 1;
       return { r, matchItems, matchTotal: matchItems.reduce((s, i) => s + _statItemAmount(r, i) * ratio, 0) };
@@ -11249,7 +11289,7 @@ async function renderSmallDrillReceipts(middle, small) {
         recategorizeReceipt(r.id, recatBtn);
       });
       li.addEventListener('click', () => {
-        showDetailFromStats(r);
+        _openStatsDetailWithMatch(r, small, isMatch);
       });
       listEl.appendChild(li);
     });
